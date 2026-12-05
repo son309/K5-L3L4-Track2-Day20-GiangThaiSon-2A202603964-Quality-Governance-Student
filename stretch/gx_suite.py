@@ -9,4 +9,36 @@ def check(rows):
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch3 s20–s31.
     """
-    raise NotImplementedError("TODO S1: check")
+    import great_expectations as gx
+    import pandas as pd
+
+    if not rows:
+        return False
+    frame = pd.DataFrame(rows)
+    for field in ("order_id", "source_seq", "customer_id", "status", "amount_vnd"):
+        if field not in frame:
+            frame[field] = None
+    frame["amount_is_integer"] = [type(row.get("amount_vnd")) is int
+                                  and -(2**63) <= row["amount_vnd"] < 2**63 for row in rows]
+    frame["amount_vnd"] = pd.to_numeric(frame["amount_vnd"], errors="coerce")
+    context = gx.get_context(mode="ephemeral")
+    datasource = context.data_sources.add_pandas(name="orders")
+    asset = datasource.add_dataframe_asset(name="receipts")
+    batch = asset.add_batch_definition_whole_dataframe("all_receipts")
+    suite = gx.ExpectationSuite(name="orders_q03_q05")
+    for expectation in (
+        gx.expectations.ExpectColumnValuesToNotBeNull(column="customer_id"),
+        gx.expectations.ExpectColumnValuesToNotMatchRegex(column="customer_id", regex=r"^\s*$"),
+        gx.expectations.ExpectColumnValuesToBeInSet(column="amount_is_integer", value_set=[True]),
+        gx.expectations.ExpectColumnValuesToNotBeNull(column="amount_vnd"),
+        gx.expectations.ExpectColumnValuesToBeBetween(column="amount_vnd", min_value=0),
+        gx.expectations.ExpectColumnValuesToNotBeNull(column="status"),
+        gx.expectations.ExpectColumnValuesToBeInSet(column="status", value_set=list(STATUSES)),
+        gx.expectations.ExpectCompoundColumnsToBeUnique(column_list=["order_id", "source_seq"]),
+    ):
+        suite.add_expectation(expectation)
+    context.suites.add(suite)
+    validation = context.validation_definitions.add(gx.ValidationDefinition(
+        name="orders_validation", data=batch, suite=suite))
+    checkpoint = context.checkpoints.add(gx.Checkpoint(name="orders_checkpoint", validation_definitions=[validation]))
+    return bool(checkpoint.run(batch_parameters={"dataframe": frame}).success)

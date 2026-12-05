@@ -27,7 +27,19 @@ def validate_envelope(raw: object) -> str | None:
     if not isinstance(source, dict):
         return "MISSING_SOURCE"
     # parse_utc(value) báo ValueError khi mốc không phải ISO 8601 UTC có Z.
-    raise NotImplementedError("TODO CP2: validate_envelope")
+    if not isinstance(after.get("order_id"), str) or not after["order_id"].strip():
+        return "EMPTY_ORDER_ID"
+    seq = source.get("source_seq")
+    if type(seq) is not int or not 0 <= seq < 2**63:
+        return "BAD_SOURCE_SEQ"
+    try:
+        parse_utc(after.get("event_at"))
+        parse_utc(raw.get("ingest_ts"))
+    except ValueError:
+        return "BAD_TIMESTAMP"
+    if not isinstance(raw.get("ingest_id"), str) or not raw["ingest_id"].strip():
+        return "BAD_INGEST_ID"
+    return None
 
 
 def deduplicate(events: list[Event]) -> DedupResult:
@@ -38,7 +50,15 @@ def deduplicate(events: list[Event]) -> DedupResult:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch4 s32–s44.
     """
-    raise NotImplementedError("TODO CP2: deduplicate")
+    kept, replayed, quarantined = [], [], []
+    for _, group in sorted(group_by_key(events).items()):
+        ordered = sorted(group, key=lambda e: (e.ingest_ts, e.ingest_id))
+        if len({event.payload for event in ordered}) > 1:
+            quarantined.extend(event.ingest_id for event in ordered)
+        else:
+            kept.append(ordered[0])
+            replayed.extend(event.ingest_id for event in ordered[1:])
+    return DedupResult(kept, sorted(replayed), sorted(quarantined))
 
 
 def reconcile(con: DuckDBPyConnection, candidate_id: str, cutoff: datetime) -> GateResult:
@@ -52,4 +72,12 @@ def reconcile(con: DuckDBPyConnection, candidate_id: str, cutoff: datetime) -> G
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch4 s32–s44.
     """
-    raise NotImplementedError("TODO CP2: reconcile")
+    upstream_hold, count, group_diffs = compare_groups(con, candidate_id, cutoff)
+    if upstream_hold:
+        return GateResult("HOLD", "UPSTREAM_HOLD", group_diffs)
+    order_diffs = compare_orders(con, candidate_id, cutoff)
+    if not count:
+        return GateResult("HOLD", "EMPTY_SILVER", group_diffs, order_diffs)
+    if group_diffs:
+        return GateResult("HOLD", "GROUP_MISMATCH", group_diffs, order_diffs)
+    return GateResult("PUBLISH", "RECONCILED", group_diffs, order_diffs)
